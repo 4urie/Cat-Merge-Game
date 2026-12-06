@@ -1,9 +1,21 @@
+export type GameMode = "classic" | "daily";
+
+export const maxSwaps = 2;
+
 export type GameState = {
   score: number;
   best: number;
+  current: number;
   next: number;
   highest: number;
+  discovered: number;
   drops: number;
+  merges: number;
+  bestChain: number;
+  swaps: number;
+  pressure: number;
+  mode: GameMode;
+  dailyDate: string;
   muted: boolean;
   status: "loading" | "playing" | "over" | "error";
 };
@@ -11,16 +23,25 @@ export type GameState = {
 export const initialState: GameState = {
   score: 0,
   best: 0,
+  current: 1,
   next: 1,
   highest: 1,
+  discovered: 1,
   drops: 0,
+  merges: 0,
+  bestChain: 0,
+  swaps: 1,
+  pressure: 0,
+  mode: "classic",
+  dailyDate: "",
   muted: false,
   status: "loading",
 };
 
 type Events = {
   state: GameState;
-  restart: undefined;
+  restart: GameMode;
+  swap: undefined;
   sound: undefined;
   aim: number;
   drop: undefined;

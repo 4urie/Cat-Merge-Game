@@ -4,7 +4,9 @@ import {
   catPath,
   GameBridge,
   initialState,
+  maxSwaps,
   radii,
+  type GameMode,
   type GameState,
 } from "./bridge";
 
@@ -14,6 +16,8 @@ type Cat = {
   born: number;
   claimed: boolean;
   dangerSince: number;
+  chain: number;
+  chainUntil: number;
   artwork: Phaser.GameObjects.Image;
   visual: Phaser.GameObjects.Container;
   squish: Squish;
@@ -30,6 +34,10 @@ const BASE_WIDTH = 480;
 const BASE_HEIGHT = 600;
 const BEST_KEY = "cat-merge.best.v1",
   SOUND_KEY = "cat-merge.muted.v1";
+const DAILY_KEY = "cat-merge.daily-best.v1";
+const COLLECTION_KEY = "cat-merge.collection.v1";
+const CHAIN_WINDOW = 2400;
+const OVERFLOW_GRACE = 1800;
 
 function read(key: string) {
   try {
@@ -46,11 +54,26 @@ function save(key: string, value: string) {
   }
 }
 
+function bestKey(mode: GameMode, dailyDate: string) {
+  return mode === "classic" ? BEST_KEY : `${DAILY_KEY}.${dailyDate}`;
+}
+
+function savedScore(mode: GameMode, dailyDate: string) {
+  const score = Number(read(bestKey(mode, dailyDate)));
+  return Number.isSafeInteger(score) && score > 0 ? score : 0;
+}
+
+function discoveredTier() {
+  const tier = Number(read(COLLECTION_KEY));
+  return Number.isInteger(tier) && tier >= 1 && tier <= radii.length ? tier : 1;
+}
+
 export default class CatScene extends Phaser.Scene {
   private bridge: GameBridge;
   private state: GameState = { ...initialState };
   private cats = new Map<number, Cat>();
   private current = 1;
+  private dailyRandom?: Phaser.Math.RandomDataGenerator;
   private aimX = 240;
   private preview!: Phaser.GameObjects.Image;
   private guide!: Phaser.GameObjects.Graphics;
@@ -85,10 +108,10 @@ export default class CatScene extends Phaser.Scene {
   create() {
     this.resize(this.scale.gameSize);
     this.scale.on(Phaser.Scale.Events.RESIZE, this.resize, this);
-    const storedBest = Number(read(BEST_KEY));
     this.state = {
       ...initialState,
-      best: Number.isSafeInteger(storedBest) && storedBest > 0 ? storedBest : 0,
+      best: savedScore("classic", ""),
+      discovered: discoveredTier(),
       muted: read(SOUND_KEY) === "true",
       status: this.loadFailed ? "error" : "playing",
     };
@@ -106,6 +129,7 @@ export default class CatScene extends Phaser.Scene {
     this.resize(this.scale.gameSize);
     this.guide = this.add.graphics().setDepth(1);
     this.danger = this.add.graphics().setDepth(10);
+    this.drawDanger(0);
     this.preview = this.add
       .image(this.aimX, this.height * 0.095, "cat-1", "trimmed")
       .setDepth(20);
@@ -134,7 +158,8 @@ export default class CatScene extends Phaser.Scene {
     this.matter.world.on("collisionactive", this.collide, this);
     this.matter.world.on("afterupdate", this.updateSquish, this);
     this.subscriptions = [
-      this.bridge.on("restart", () => this.restart()),
+      this.bridge.on("restart", (mode) => this.restart(mode)),
+      this.bridge.on("swap", () => this.swap()),
       this.bridge.on("sound", () => {
         this.state.muted = !this.state.muted;
         save(SOUND_KEY, String(this.state.muted));
@@ -154,6 +179,7 @@ export default class CatScene extends Phaser.Scene {
           for (const cat of this.cats.values()) {
             cat.born += elapsed;
             if (cat.dangerSince) cat.dangerSince += elapsed;
+            if (cat.chainUntil) cat.chainUntil += elapsed;
           }
         }
         this.paused = paused;
@@ -207,7 +233,7 @@ export default class CatScene extends Phaser.Scene {
       this.cats = resizedCats;
       this.drawContainer();
       if (this.guide) this.updatePreview();
-      if (this.danger) this.drawDanger(false);
+      if (this.danger) this.drawDanger(this.state.pressure);
     }
   }
 
@@ -225,10 +251,16 @@ export default class CatScene extends Phaser.Scene {
     });
   }
 
-  private drawDanger(active: boolean) {
-    this.danger.clear().lineStyle(active ? 2.5 : 1.5, active ? 0xc66564 : 0xc4948d, active ? 0.9 : 0.6);
+  private drawDanger(pressure: number) {
+    this.danger.clear().lineStyle(1.5, 0xc4948d, 0.6);
     for (let x = this.left + 8 * this.sx; x < this.right - 8 * this.sx; x += 17 * this.sx)
       this.danger.lineBetween(x, this.dangerY, Math.min(x + 9 * this.sx, this.right - 8 * this.sx), this.dangerY);
+    if (pressure > 0) {
+      const left = this.left + 8 * this.sx;
+      const width = this.right - 8 * this.sx - left;
+      this.danger.lineStyle(3 * this.unit, 0xc04f57, 0.9)
+        .lineBetween(left, this.dangerY, left + width * pressure / 100, this.dangerY);
+    }
   }
 
   private drawContainer() {
@@ -288,10 +320,10 @@ export default class CatScene extends Phaser.Scene {
   }
 
   private randomTier() {
-    return Phaser.Math.Between(1, 4);
+    return this.dailyRandom?.integerInRange(1, 4) ?? Phaser.Math.Between(1, 4);
   }
   private publish() {
-    this.bridge.emit("state", { ...this.state });
+    this.bridge.emit("state", { ...this.state, current: this.current });
   }
 
   private spawn(tier: number, x: number, y: number) {
@@ -316,6 +348,8 @@ export default class CatScene extends Phaser.Scene {
       born: this.time.now,
       claimed: false,
       dangerSince: 0,
+      chain: 0,
+      chainUntil: 0,
       artwork,
       visual,
       squish: new Squish(),
@@ -333,12 +367,29 @@ export default class CatScene extends Phaser.Scene {
       return;
     this.lastDrop = this.time.now;
     this.spawn(this.current, this.aimX, this.height * 0.15);
-    this.state.highest = Math.max(this.state.highest, this.current);
+    this.discover(this.current);
     this.current = this.state.next;
     this.state.next = this.randomTier();
     this.state.drops++;
     this.aim(this.aimX);
     this.tone(260, 0.07);
+    this.publish();
+  }
+
+  private discover(tier: number) {
+    this.state.highest = Math.max(this.state.highest, tier);
+    if (tier <= this.state.discovered) return;
+    this.state.discovered = Math.max(tier, discoveredTier());
+    save(COLLECTION_KEY, String(this.state.discovered));
+  }
+
+  private swap() {
+    if (this.paused || this.state.status !== "playing" || !this.state.swaps || this.current === this.state.next) return;
+    [this.current, this.state.next] = [this.state.next, this.current];
+    this.state.swaps--;
+    this.aim(this.aimX);
+    this.unlockAudio();
+    this.tone(540, 0.08);
     this.publish();
   }
 
@@ -440,33 +491,41 @@ export default class CatScene extends Phaser.Scene {
     const merged = this.spawn(tier, x, y);
     merged.sprite.setVelocity(0, -1.3);
     merged.squish.impact(0, 1, 8);
-    const points = 2 ** tier;
+    const now = this.time.now;
+    const chain = 1 + Math.max(now < a.chainUntil ? a.chain : 0, now < b.chainUntil ? b.chain : 0);
+    merged.chain = chain;
+    merged.chainUntil = now + CHAIN_WINDOW;
+    if (chain === 2) this.state.swaps = Math.min(maxSwaps, this.state.swaps + 1);
+    const points = 2 ** tier * Math.min(chain, 4);
     this.state.score += points;
-    this.state.highest = Math.max(this.state.highest, tier);
+    this.state.merges++;
+    this.state.bestChain = Math.max(this.state.bestChain, chain);
+    this.discover(tier);
     if (this.state.score > this.state.best) {
-      this.state.best = this.state.score;
-      save(BEST_KEY, String(this.state.best));
+      this.state.best = Math.max(this.state.score, savedScore(this.state.mode, this.state.dailyDate));
+      save(bestKey(this.state.mode, this.state.dailyDate), String(this.state.best));
     }
     const label = this.add
-      .text(x, y - 20, `+${points}`, {
+      .text(x, Math.max(y - 20, 20), chain > 1 ? `${chain} chain · +${points}` : `+${points}`, {
         fontFamily: "Patrick Hand, cursive",
-        fontSize: "27px",
-        color: "#353447",
+        fontSize: `${Phaser.Math.Clamp(Math.round(26 * this.unit), 16, 28)}px`,
+        color: chain > 1 ? "#793d77" : "#353447",
         stroke: "#fffdf4",
         strokeThickness: 5,
       })
       .setOrigin(0.5)
       .setDepth(25);
+    label.x = Phaser.Math.Clamp(x, label.width / 2 + 4, this.width - label.width / 2 - 4);
     this.tweens.add({
       targets: label,
-      y: y - 68,
+      y: Math.max(y - 68, 16),
       alpha: 0,
       duration: 850,
       onComplete: () => label.destroy(),
     });
     const ring = this.add
-      .circle(x, y, this.radius(tier), 0xa9e9b1, 0.3)
-      .setStrokeStyle(2, 0x7db58b)
+      .circle(x, y, this.radius(tier), chain > 1 ? 0xd8a4eb : 0xa9e9b1, 0.3)
+      .setStrokeStyle(2, chain > 1 ? 0xb476c6 : 0x7db58b)
       .setDepth(4);
     this.tweens.add({
       targets: ring,
@@ -475,44 +534,55 @@ export default class CatScene extends Phaser.Scene {
       duration: 380,
       onComplete: () => ring.destroy(),
     });
-    this.tone(420 + tier * 65, 0.17);
+    this.tone(420 + tier * 65 + Math.min(chain - 1, 3) * 95, 0.17);
     this.publish();
   }
 
   update() {
     if (this.paused || this.state.status !== "playing") return;
     for (const [a, b] of this.pendingMerges.splice(0)) this.merge(a, b);
-    let danger = false;
+    let pressure = 0;
     for (const cat of this.cats.values()) {
       if (this.time.now - cat.born < 1600) continue;
       if (cat.sprite.y - this.radius(cat.tier) < this.dangerY) {
-        danger = true;
         if (!cat.dangerSince) cat.dangerSince = this.time.now;
-        if (this.time.now - cat.dangerSince > 1800) {
+        const elapsed = this.time.now - cat.dangerSince;
+        pressure = Math.max(pressure, Math.min(100, 10 + Math.floor(elapsed / OVERFLOW_GRACE * 9) * 10));
+        if (elapsed > OVERFLOW_GRACE) {
+          this.state.pressure = 100;
           this.state.status = "over";
           this.matter.world.pause();
           this.preview.setVisible(false);
           this.guide.clear();
           this.publish();
-          break;
+          this.drawDanger(100);
+          return;
         }
       } else cat.dangerSince = 0;
     }
-    this.drawDanger(danger);
+    if (pressure !== this.state.pressure) {
+      this.state.pressure = pressure;
+      this.drawDanger(pressure);
+      this.publish();
+    }
   }
 
-  private restart() {
+  private restart(mode: GameMode = this.state.mode) {
     this.pendingMerges = [];
     for (const cat of this.cats.values()) {
       cat.visual.destroy();
       cat.sprite.destroy();
     }
     this.cats.clear();
+    const dailyDate = mode === "daily" ? new Date().toISOString().slice(0, 10) : "";
+    this.dailyRandom = mode === "daily" ? new Phaser.Math.RandomDataGenerator([`cat-merge:${dailyDate}`]) : undefined;
     this.state = {
-      ...this.state,
-      score: 0,
-      drops: 0,
-      highest: 1,
+      ...initialState,
+      best: savedScore(mode, dailyDate),
+      muted: this.state.muted,
+      discovered: this.state.discovered,
+      mode,
+      dailyDate,
       next: this.randomTier(),
       status: "playing",
     };
@@ -521,6 +591,7 @@ export default class CatScene extends Phaser.Scene {
     this.lastDrop = -1000;
     this.matter.world.resume();
     this.preview.setVisible(true);
+    this.drawDanger(0);
     this.aim(this.width / 2);
     this.publish();
   }

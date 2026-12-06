@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { catNames, catPath, GameBridge, initialState } from "../game/bridge";
+import { catNames, catPath, GameBridge, initialState, maxSwaps, type GameMode } from "../game/bridge";
 
 function Doodle({
   kind,
@@ -76,7 +76,8 @@ export default function CatMerge() {
   const bridgeRef = useRef<GameBridge | null>(null);
   const [state, setState] = useState(initialState);
   const [help, setHelp] = useState(false);
-  const [confirmRestart, setConfirmRestart] = useState(false);
+  const [restartMode, setRestartMode] = useState<GameMode | null>(null);
+  const [selectedTier, setSelectedTier] = useState<number | null>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLElement>(null);
 
@@ -137,7 +138,7 @@ export default function CatMerge() {
     };
   }, []);
 
-  const modal = help || confirmRestart || state.status === "over";
+  const modal = help || restartMode !== null || state.status === "over";
   useEffect(() => {
     bridgeRef.current?.emit("pause", modal);
     if (!modal) return;
@@ -146,27 +147,39 @@ export default function CatMerge() {
     return () => previous?.focus();
   }, [modal]);
 
-  function restart() {
-    bridgeRef.current?.emit("restart", undefined);
-    setConfirmRestart(false);
+  const canSwap = state.status === "playing" && state.swaps > 0 && state.current !== state.next;
+  const changingMode = restartMode !== null && restartMode !== state.mode;
+  const selected = selectedTier ?? state.discovered;
+
+  function restart(mode = restartMode ?? state.mode) {
+    bridgeRef.current?.emit("restart", mode);
+    setRestartMode(null);
+  }
+
+  function chooseMode(mode: GameMode) {
+    if (mode === state.mode) return;
+    if (state.drops) setRestartMode(mode);
+    else restart(mode);
   }
 
   return (
-    <main className="notebook">
-      <div className="page-meta" aria-hidden="true">
-        <span>THE LITTLE PLAY CLUB</span>
-        <span>NO. 001 / CAT MERGE</span>
-      </div>
+    <main className="notebook" data-mode={state.mode}>
       <header className="title-block">
         <span className="title-star">
           <Doodle kind="star" />
         </span>
-        <p className="eyebrow">a little room for a lot of cats</p>
         <h1>
           CAT <span>MERGE</span>
           <i aria-hidden="true">!</i>
         </h1>
-        <p className="subtitle">DROP. MERGE. REPEAT.</p>
+        <div className="mode-picker" aria-label="Game mode" role="group">
+          <button type="button" aria-pressed={state.mode === "classic"} onClick={() => chooseMode("classic")} disabled={state.status !== "playing"}>
+            Classic
+          </button>
+          <button type="button" aria-pressed={state.mode === "daily"} onClick={() => chooseMode("daily")} disabled={state.status !== "playing"}>
+            Daily mix
+          </button>
+        </div>
         <Doodle kind="paw" className="title-paw" />
       </header>
 
@@ -184,34 +197,30 @@ export default function CatMerge() {
               <span aria-hidden="true">♛</span> BEST
             </span>
             <strong data-testid="best">{state.best.toLocaleString()}</strong>
-            <span className="little-note">your personal best</span>
+            <span className="little-note">{state.mode === "daily" ? "today’s best" : "your personal best"}</span>
           </div>
-          <div className="side-note">
-            <Doodle kind="cat" />
-            <p>
-              Small cats.
-              <br />
-              Big possibilities.
-            </p>
-            <span className="curved-arrow" aria-hidden="true">
-              ⤷
-            </span>
+          <div className="round-card" aria-label="Round statistics">
+            <span>Merges <b>{state.merges}</b></span>
+            <span>Best chain <b>{state.bestChain || "—"}</b></span>
+            {state.mode === "daily" && <time dateTime={state.dailyDate}>{state.dailyDate}</time>}
           </div>
         </aside>
 
         <div className="board-column">
-          <div className="board" data-status={state.status}>
-            <div className="drop-note" aria-hidden="true">
-              drop a little happiness <span>↘</span>
-            </div>
+          <div className="board" data-status={state.status} data-danger={state.pressure > 0}>
             <div
               ref={host}
               className="phaser-host"
               tabIndex={0}
               role="group"
-              aria-label="Cat drop area. Move the pointer or drag to aim, release to drop. Keyboard: left and right arrows to aim, space or Enter to drop."
+              aria-label="Cat drop area. Move the pointer or drag to aim, release to drop. Keyboard: left and right arrows to aim, Space or Enter to drop, S to swap."
               onKeyDown={(event) => {
                 if (modal) return;
+                if (event.key.toLowerCase() === "s" && canSwap && !event.repeat) {
+                  event.preventDefault();
+                  bridgeRef.current?.emit("swap", undefined);
+                  return;
+                }
                 if (
                   ["ArrowLeft", "ArrowRight", " ", "Enter"].includes(event.key)
                 ) {
@@ -233,8 +242,8 @@ export default function CatMerge() {
                 <small>Tap anywhere to drop</small>
               </div>
             ) : null}
-            <span className="limit-note" aria-hidden="true">
-              keep it below the line
+            <span className="limit-note">
+              {state.pressure > 0 ? "Pile too high!" : "Danger line"}
             </span>
             {state.status === "loading" ? (
               <div className="board-message" role="status">
@@ -251,10 +260,29 @@ export default function CatMerge() {
               </div>
             ) : null}
           </div>
-          <p className="play-hint">
-            <span aria-hidden="true">↔</span> Move to aim <b>·</b> Release to
-            drop <b>·</b> Match to merge
-          </p>
+          <div className="board-controls">
+            <button className="swap-button" type="button" onClick={() => bridgeRef.current?.emit("swap", undefined)} disabled={!canSwap}
+              aria-keyshortcuts="S" aria-label={`Swap current and next cat. ${state.swaps} of ${maxSwaps} swaps available`}>
+              <span aria-hidden="true">⇄</span> Swap <b>{state.swaps}</b>
+            </button>
+            <div className="round-strip">
+              {state.pressure > 0 ? (
+                <progress className="danger-meter" value={state.pressure} max={100} aria-label="Time above the danger line" />
+              ) : (
+                <span>{state.bestChain > 1 ? `${state.bestChain}× best chain` : "Chain merges earn swaps"}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className="sound-button"
+              onClick={() => bridgeRef.current?.emit("sound", undefined)}
+              aria-label={state.muted ? "Enable sound" : "Mute sound"}
+              aria-pressed={!state.muted}
+              disabled={state.status === "loading" || state.status === "error"}
+            >
+              <SoundIcon muted={state.muted} />
+            </button>
+          </div>
         </div>
 
         <aside className="next-rail">
@@ -270,52 +298,7 @@ export default function CatMerge() {
                 priority
               />
             </div>
-            <span className="little-note">you&apos;re up next!</span>
-          </div>
-          <button
-            className="sound-button"
-            onClick={() => bridgeRef.current?.emit("sound", undefined)}
-            aria-label={state.muted ? "Enable sound" : "Mute sound"}
-            aria-pressed={!state.muted}
-            disabled={state.status === "loading" || state.status === "error"}
-          >
-            <SoundIcon muted={state.muted} />
-            <span>Sound {state.muted ? "off" : "on"}</span>
-          </button>
-          <div className="merge-note">
-            <span className="mini-star" aria-hidden="true">
-              ✧
-            </span>
-            <p>
-              Two of a kind,
-              <br />
-              <span>one of a cuter kind.</span>
-            </p>
-            <div aria-hidden="true" className="merge-example">
-              <Image
-                src={catPath(1)}
-                alt=""
-                width={35}
-                height={35}
-                unoptimized
-              />
-              <b>+</b>
-              <Image
-                src={catPath(1)}
-                alt=""
-                width={35}
-                height={35}
-                unoptimized
-              />
-              <b>=</b>
-              <Image
-                src={catPath(2)}
-                alt=""
-                width={44}
-                height={44}
-                unoptimized
-              />
-            </div>
+            <span className="little-note">{catNames[state.next - 1]}</span>
           </div>
         </aside>
       </section>
@@ -323,37 +306,26 @@ export default function CatMerge() {
       <section className="progress-section" aria-label="Cat merge progression">
         <div className="progress-title">
           <span>THE CAT COLLECTION</span>
-          <span>best tier: {state.highest} / 10</span>
+          <span>{state.discovered} / {catNames.length} discovered</span>
         </div>
         <ol className="collection">
           {catNames.map((name, index) => (
             <li
               key={name}
-              className={
-                index + 1 === state.highest
-                  ? "current-tier"
-                  : index + 1 < state.highest
-                    ? "discovered"
-                    : ""
-              }
-              aria-current={index + 1 === state.highest ? "step" : undefined}
-              title={`Tier ${index + 1}: ${name}${index + 1 > state.highest ? " — merge to discover" : ""}`}
+              className={index + 1 <= state.discovered ? "discovered" : "locked"}
             >
-              <Image
-                src={catPath(index + 1)}
-                alt={`Tier ${index + 1}: ${name}`}
-                width={49}
-                height={49}
-                unoptimized
-              />
-              <span>{index + 1}</span>
-              {index < 9 ? <i aria-hidden="true">›</i> : null}
+              <button type="button" onClick={() => setSelectedTier(index + 1)} aria-pressed={index + 1 === selected}
+                aria-label={index + 1 <= state.discovered ? `Tier ${index + 1}, ${name}` : `Tier ${index + 1}, locked`}>
+                <Image src={catPath(index + 1)} alt="" width={49} height={49} unoptimized />
+                <span>{index + 1}</span>
+              </button>
             </li>
           ))}
         </ol>
-        <p className="collection-note">
-          A little bigger. A little fluffier. Keep going!{" "}
-          <span aria-hidden="true">✧</span>
+        <p className="collection-description" role="status">
+          {selected <= state.discovered
+            ? `${catNames[selected - 1]} · Tier ${selected}`
+            : `Tier ${selected} · Merge two tier ${selected - 1} cats to discover it.`}
         </p>
       </section>
 
@@ -367,9 +339,8 @@ export default function CatMerge() {
           </span>{" "}
           How to play
         </button>
-        <span className="footer-note">made for your just-one-more moments</span>
         <button
-          onClick={() => (state.drops ? setConfirmRestart(true) : restart())}
+          onClick={() => (state.drops ? setRestartMode(state.mode) : restart())}
           disabled={state.status === "loading" || state.status === "error"}
         >
           <span aria-hidden="true">↻</span> Start fresh
@@ -382,7 +353,7 @@ export default function CatMerge() {
           onKeyDown={(event) => {
             if (event.key === "Escape" && state.status !== "over") {
               setHelp(false);
-              setConfirmRestart(false);
+              setRestartMode(null);
             }
             if (event.key === "Tab") {
               const buttons =
@@ -415,7 +386,7 @@ export default function CatMerge() {
                 ? "A little guide to merging"
                 : state.status === "over"
                   ? "Full of fluff!"
-                  : "A fresh page?"}
+                  : changingMode ? "Switch game mode?" : "A fresh page?"}
             </h2>
             {help ? (
               <>
@@ -424,13 +395,13 @@ export default function CatMerge() {
                   cat.
                 </p>
                 <p>
-                  Two matching cats become one bigger cat. Keep the pile below
-                  the dotted line!
+                  Two matching cats merge. If the new cat merges again quickly,
+                  you score a chain bonus. The first two-merge chain earns a swap.
                 </p>
                 <p className="little-note">
-                  Keyboard: ← → to aim, Space to drop.
+                  Press ← or → to aim, Space to drop, and S to swap the next cat.
                   <br />
-                  Your best score is saved on this device.
+                  Daily mix gives everyone the same drop order each UTC day.
                 </p>
                 <button
                   ref={closeRef}
@@ -444,20 +415,22 @@ export default function CatMerge() {
               <>
                 <p>
                   {state.status === "over"
-                    ? `A lovely little pile. You scored ${state.score.toLocaleString()} points!`
-                    : "Clear your cats and start again? Your best score is yours to keep."}
+                    ? `${state.score.toLocaleString()} points · ${state.merges} merges · best chain ${state.bestChain}`
+                    : changingMode
+                      ? "Switching modes starts a new round. Your scores and cat collection are saved."
+                      : "Clear the board and start again? Your best score and collection are saved."}
                 </p>
                 <button
                   ref={closeRef}
                   className="primary-button"
-                  onClick={restart}
+                  onClick={() => restart()}
                 >
-                  {state.status === "over" ? "One more round" : "Start fresh"}
+                  {state.status === "over" ? "One more round" : changingMode ? "Switch mode" : "Start fresh"}
                 </button>
                 {state.status !== "over" ? (
                   <button
                     className="cancel-button"
-                    onClick={() => setConfirmRestart(false)}
+                    onClick={() => setRestartMode(null)}
                   >
                     Keep playing
                   </button>
