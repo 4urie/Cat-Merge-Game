@@ -765,6 +765,18 @@ footer .help-icon {
   --mode-paper: #efe3f9;
   --mode-ink: #65417a;
 }
+.notebook[data-mode="rush"] {
+  --mode-paper: #ffe5d6;
+  --mode-ink: #89413a;
+}
+.notebook[data-mode="limited"] {
+  --mode-paper: #deedf6;
+  --mode-ink: #2e5370;
+}
+.notebook[data-mode="big"] {
+  --mode-paper: #fbefcb;
+  --mode-ink: #725316;
+}
 .notebook[data-mode="daily"] h1 span::after { background: #dcc5ee; }
 
 .mode-picker {
@@ -853,6 +865,12 @@ footer .help-icon {
   font-size: 15px;
   line-height: 1.1;
 }
+.mode-status {
+  display: block;
+  color: var(--mode-ink);
+  font-variant-numeric: tabular-nums;
+}
+.mode-status + .danger-meter { margin-top: 4px; }
 .danger-meter {
   display: block;
   width: 100%;
@@ -896,10 +914,10 @@ footer .help-icon {
 }
 
 @media (max-width: 700px) {
-  .title-block { margin: 0 auto 6px; }
+  .title-block { margin: 0 auto 6px; padding-inline: 0; }
   .title-star, .title-paw { top: 15px; }
   .mode-picker { margin-top: 5px; }
-  .mode-picker button { padding: 2px 11px; min-height: 29px; font-size: 14px; }
+  .mode-picker button { padding: 2px 6px; min-height: 30px; font-size: 13px; }
   .round-card { display: none; }
   .round-strip { font-size: 12px; }
   .board-controls { margin-inline: 0; gap: 6px; }

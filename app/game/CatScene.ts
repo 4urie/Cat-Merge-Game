@@ -2,12 +2,15 @@ import * as Phaser from "phaser";
 import { Squish } from "./Squish";
 import {
   catPath,
+  dropLimit,
   GameBridge,
   initialState,
   maxSwaps,
   radii,
+  rushSeconds,
   type GameMode,
   type GameState,
+  type RoundEnd,
 } from "./bridge";
 
 type Cat = {
@@ -38,6 +41,7 @@ const DAILY_KEY = "cat-merge.daily-best.v1";
 const COLLECTION_KEY = "cat-merge.collection.v1";
 const CHAIN_WINDOW = 2400;
 const OVERFLOW_GRACE = 1800;
+const FINAL_DROP_GRACE = 4000;
 
 function read(key: string) {
   try {
@@ -55,7 +59,8 @@ function save(key: string, value: string) {
 }
 
 function bestKey(mode: GameMode, dailyDate: string) {
-  return mode === "classic" ? BEST_KEY : `${DAILY_KEY}.${dailyDate}`;
+  if (mode === "classic") return BEST_KEY;
+  return mode === "daily" ? `${DAILY_KEY}.${dailyDate}` : `${BEST_KEY}.${mode}`;
 }
 
 function savedScore(mode: GameMode, dailyDate: string) {
@@ -79,6 +84,7 @@ export default class CatScene extends Phaser.Scene {
   private guide!: Phaser.GameObjects.Graphics;
   private danger!: Phaser.GameObjects.Graphics;
   private lastDrop = -1000;
+  private concludeAt = 0;
   private audio?: AudioContext;
   private subscriptions: (() => void)[] = [];
   private pendingMerges: [Cat, Cat][] = [];
@@ -176,6 +182,7 @@ export default class CatScene extends Phaser.Scene {
         if (paused) this.pausedAt = this.time.now;
         else {
           const elapsed = this.time.now - this.pausedAt;
+          if (this.concludeAt) this.concludeAt += elapsed;
           for (const cat of this.cats.values()) {
             cat.born += elapsed;
             if (cat.dangerSince) cat.dangerSince += elapsed;
@@ -309,6 +316,7 @@ export default class CatScene extends Phaser.Scene {
   }
 
   private updatePreview() {
+    if (!this.canDrop) return;
     const radius = this.radius(this.current);
     this.preview
       .setTexture(`cat-${this.current}`, "trimmed")
@@ -320,7 +328,14 @@ export default class CatScene extends Phaser.Scene {
   }
 
   private randomTier() {
+    if (this.state.mode === "big") return Phaser.Math.Between(3, 6);
     return this.dailyRandom?.integerInRange(1, 4) ?? Phaser.Math.Between(1, 4);
+  }
+
+  private get canDrop() {
+    return !this.paused && this.state.status === "playing" &&
+      !(this.state.mode === "limited" && this.state.drops >= dropLimit) &&
+      !(this.concludeAt && this.time.now >= this.concludeAt);
   }
   private publish() {
     this.bridge.emit("state", { ...this.state, current: this.current });
@@ -359,18 +374,21 @@ export default class CatScene extends Phaser.Scene {
   }
 
   private drop() {
-    if (
-      this.paused ||
-      this.state.status !== "playing" ||
-      this.time.now - this.lastDrop < 420
-    )
-      return;
+    if (!this.canDrop || this.time.now - this.lastDrop < 420) return;
     this.lastDrop = this.time.now;
+    if (this.state.mode === "rush" && this.state.drops === 0) {
+      this.concludeAt = this.time.now + rushSeconds * 1000;
+    }
     this.spawn(this.current, this.aimX, this.height * 0.15);
     this.discover(this.current);
     this.current = this.state.next;
     this.state.next = this.randomTier();
     this.state.drops++;
+    if (this.state.mode === "limited" && this.state.drops === dropLimit) {
+      this.concludeAt = this.time.now + FINAL_DROP_GRACE;
+      this.preview.setVisible(false);
+      this.guide.clear();
+    }
     this.aim(this.aimX);
     this.tone(260, 0.07);
     this.publish();
@@ -384,7 +402,7 @@ export default class CatScene extends Phaser.Scene {
   }
 
   private swap() {
-    if (this.paused || this.state.status !== "playing" || !this.state.swaps || this.current === this.state.next) return;
+    if (!this.canDrop || !this.state.swaps || this.current === this.state.next) return;
     [this.current, this.state.next] = [this.state.next, this.current];
     this.state.swaps--;
     this.aim(this.aimX);
@@ -541,6 +559,18 @@ export default class CatScene extends Phaser.Scene {
   update() {
     if (this.paused || this.state.status !== "playing") return;
     for (const [a, b] of this.pendingMerges.splice(0)) this.merge(a, b);
+    if (this.concludeAt && this.time.now >= this.concludeAt) {
+      this.endRound(this.state.mode === "rush" ? "time" : "drops");
+      return;
+    }
+    let changed = false;
+    if (this.state.mode === "rush" && this.concludeAt) {
+      const seconds = Math.ceil((this.concludeAt - this.time.now) / 1000);
+      if (seconds !== this.state.secondsLeft) {
+        this.state.secondsLeft = seconds;
+        changed = true;
+      }
+    }
     let pressure = 0;
     for (const cat of this.cats.values()) {
       if (this.time.now - cat.born < 1600) continue;
@@ -549,13 +579,7 @@ export default class CatScene extends Phaser.Scene {
         const elapsed = this.time.now - cat.dangerSince;
         pressure = Math.max(pressure, Math.min(100, 10 + Math.floor(elapsed / OVERFLOW_GRACE * 9) * 10));
         if (elapsed > OVERFLOW_GRACE) {
-          this.state.pressure = 100;
-          this.state.status = "over";
-          this.matter.world.pause();
-          this.preview.setVisible(false);
-          this.guide.clear();
-          this.publish();
-          this.drawDanger(100);
+          this.endRound("overflow");
           return;
         }
       } else cat.dangerSince = 0;
@@ -563,8 +587,21 @@ export default class CatScene extends Phaser.Scene {
     if (pressure !== this.state.pressure) {
       this.state.pressure = pressure;
       this.drawDanger(pressure);
-      this.publish();
+      changed = true;
     }
+    if (changed) this.publish();
+  }
+
+  private endRound(reason: RoundEnd) {
+    this.state.status = "over";
+    this.state.roundEnd = reason;
+    this.state.pressure = reason === "overflow" ? 100 : 0;
+    if (reason === "time") this.state.secondsLeft = 0;
+    this.matter.world.pause();
+    this.preview.setVisible(false);
+    this.guide.clear();
+    this.drawDanger(this.state.pressure);
+    this.publish();
   }
 
   private restart(mode: GameMode = this.state.mode) {
@@ -583,12 +620,14 @@ export default class CatScene extends Phaser.Scene {
       discovered: this.state.discovered,
       mode,
       dailyDate,
-      next: this.randomTier(),
+      secondsLeft: mode === "rush" ? rushSeconds : 0,
       status: "playing",
     };
-    this.current = 1;
+    this.current = mode === "big" ? 3 : 1;
+    this.state.next = this.randomTier();
     this.paused = false;
     this.lastDrop = -1000;
+    this.concludeAt = 0;
     this.matter.world.resume();
     this.preview.setVisible(true);
     this.drawDanger(0);

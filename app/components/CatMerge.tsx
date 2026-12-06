@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import Image from "next/image";
-import { catNames, catPath, GameBridge, initialState, maxSwaps, type GameMode } from "../game/bridge";
+import { catNames, catPath, dropLimit, GameBridge, gameModes, initialState, maxSwaps, type GameMode } from "../game/bridge";
 
 function Doodle({
   kind,
@@ -147,9 +147,20 @@ export default function CatMerge() {
     return () => previous?.focus();
   }, [modal]);
 
-  const canSwap = state.status === "playing" && state.swaps > 0 && state.current !== state.next;
+  const finalDrop = state.mode === "limited" && state.drops >= dropLimit;
+  const canSwap = state.status === "playing" && !finalDrop && state.swaps > 0 && state.current !== state.next;
   const changingMode = restartMode !== null && restartMode !== state.mode;
   const selected = selectedTier ?? state.discovered;
+  const seconds = state.secondsLeft;
+  const dropsLeft = Math.max(0, dropLimit - state.drops);
+  const modeStatus = state.mode === "rush"
+    ? `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+    : state.mode === "limited"
+      ? finalDrop && state.status === "playing" ? "Final drop settling…" : `${dropsLeft} ${dropsLeft === 1 ? "drop" : "drops"} left`
+      : state.mode === "big" ? "Drops from tiers 3–6" : "";
+  const roundTitle = state.roundEnd === "time"
+    ? "Time’s up!"
+    : state.roundEnd === "drops" ? "All 20 drops used!" : "Full of fluff!";
 
   function restart(mode = restartMode ?? state.mode) {
     bridgeRef.current?.emit("restart", mode);
@@ -173,12 +184,12 @@ export default function CatMerge() {
           <i aria-hidden="true">!</i>
         </h1>
         <div className="mode-picker" aria-label="Game mode" role="group">
-          <button type="button" aria-pressed={state.mode === "classic"} onClick={() => chooseMode("classic")} disabled={state.status !== "playing"}>
-            Classic
-          </button>
-          <button type="button" aria-pressed={state.mode === "daily"} onClick={() => chooseMode("daily")} disabled={state.status !== "playing"}>
-            Daily mix
-          </button>
+          {(Object.keys(gameModes) as GameMode[]).map(mode => (
+            <button key={mode} type="button" title={gameModes[mode].rule} aria-pressed={state.mode === mode}
+              onClick={() => chooseMode(mode)} disabled={state.status !== "playing"}>
+              {gameModes[mode].label}
+            </button>
+          ))}
         </div>
         <Doodle kind="paw" className="title-paw" />
       </header>
@@ -197,7 +208,9 @@ export default function CatMerge() {
               <span aria-hidden="true">♛</span> BEST
             </span>
             <strong data-testid="best">{state.best.toLocaleString()}</strong>
-            <span className="little-note">{state.mode === "daily" ? "today’s best" : "your personal best"}</span>
+            <span className="little-note">
+              {state.mode === "daily" ? "today’s best" : state.mode === "classic" ? "your personal best" : `${gameModes[state.mode].label} best`}
+            </span>
           </div>
           <div className="round-card" aria-label="Round statistics">
             <span>Merges <b>{state.merges}</b></span>
@@ -266,9 +279,16 @@ export default function CatMerge() {
               <span aria-hidden="true">⇄</span> Swap <b>{state.swaps}</b>
             </button>
             <div className="round-strip">
-              {state.pressure > 0 ? (
+              {modeStatus && (
+                <span className="mode-status" role={state.mode === "rush" ? "timer" : undefined}
+                  aria-label={state.mode === "rush" ? "Time left" : undefined} data-testid="mode-status">
+                  {modeStatus}
+                </span>
+              )}
+              {state.pressure > 0 && (
                 <progress className="danger-meter" value={state.pressure} max={100} aria-label="Time above the danger line" />
-              ) : (
+              )}
+              {!modeStatus && state.pressure === 0 && (
                 <span>{state.bestChain > 1 ? `${state.bestChain}× best chain` : "Chain merges earn swaps"}</span>
               )}
             </div>
@@ -385,7 +405,7 @@ export default function CatMerge() {
               {help
                 ? "A little guide to merging"
                 : state.status === "over"
-                  ? "Full of fluff!"
+                  ? roundTitle
                   : changingMode ? "Switch game mode?" : "A fresh page?"}
             </h2>
             {help ? (
@@ -401,7 +421,7 @@ export default function CatMerge() {
                 <p className="little-note">
                   Press ← or → to aim, Space to drop, and S to swap the next cat.
                   <br />
-                  Daily mix gives everyone the same drop order each UTC day.
+                  {gameModes[state.mode].rule}
                 </p>
                 <button
                   ref={closeRef}

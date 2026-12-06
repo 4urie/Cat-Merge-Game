@@ -1,6 +1,15 @@
-export type GameMode = "classic" | "daily";
-
 export const maxSwaps = 2;
+export const rushSeconds = 90;
+export const dropLimit = 20;
+export const gameModes = {
+  classic: { label: "Classic", rule: "Keep merging until the pile overflows." },
+  daily: { label: "Daily mix", rule: "Play the same cat sequence as everyone else. It changes each UTC day." },
+  rush: { label: "Rush", rule: `Score as much as you can in ${rushSeconds} seconds. The first drop starts the clock.` },
+  limited: { label: "20 drops", rule: `Make each of your ${dropLimit} drops count. The final drop has a few seconds to finish merging.` },
+  big: { label: "Big cats", rule: "Start with tier 3. New drops are tiers 3–6, so the board fills faster." },
+};
+export type GameMode = keyof typeof gameModes;
+export type RoundEnd = "overflow" | "time" | "drops";
 
 export type GameState = {
   score: number;
@@ -16,6 +25,8 @@ export type GameState = {
   pressure: number;
   mode: GameMode;
   dailyDate: string;
+  secondsLeft: number;
+  roundEnd: RoundEnd | null;
   muted: boolean;
   status: "loading" | "playing" | "over" | "error";
 };
@@ -34,6 +45,8 @@ export const initialState: GameState = {
   pressure: 0,
   mode: "classic",
   dailyDate: "",
+  secondsLeft: 0,
+  roundEnd: null,
   muted: false,
   status: "loading",
 };
