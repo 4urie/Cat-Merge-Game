@@ -22,12 +22,17 @@ Open http://localhost:3000. For production, run `npm run build` followed by `npm
 ## Play
 
 - Move the pointer or drag a finger to aim; release to drop.
-- Keyboard: focus the play area, use left/right arrows to aim, and Space or Enter to drop.
-- Two touching cats of the same tier merge into the next tier. A merge awards `2 ** resultingTier` points. Tier 10 is the final tier.
+- Focus the play area to use the arrow keys to aim, Space or Enter to drop, and **S** to swap.
+- Two touching cats of the same tier merge. If the result merges again within 2.4 seconds, the chain multiplies the base points, up to 4×. Separate merges score independently. Tier 10 is the final tier.
+- Each round starts with one swap. A two-merge chain earns another, up to two held at a time. Swapping exchanges the cat you are aiming with the next one.
+- **Classic** has a random order. **Daily mix** gives everyone the same cat sequence for the UTC date, with a separate local best score for that day.
+- **Rush** starts a 90-second timer on your first drop. Score as much as you can before time runs out.
+- **20 drops** gives you twenty cats to build your score. After the last drop, the board has four seconds for any final merges.
+- **Big cats** starts at tier 3 and deals new cats from tiers 3–6, so space fills faster.
 - The next-cat card shows the cat that moves into the aiming position after your current drop.
-- New cats have a 1.6-second settling grace period. A cat remaining above the danger line for another 1.8 seconds ends the round.
-- Help and restart dialogs pause physics and overflow timers.
-- Best score and sound preference are saved only in LocalStorage. No account, backend, or network service is needed during play.
+- New cats have a 1.6-second settling grace period. The danger meter fills when a cat stays above the line and ends the round after another 1.8 seconds.
+- Help and restart dialogs pause physics and round timers.
+- Each mode has its own best score. Best scores, sound preferences, and discovered cat tiers are saved on the device. Choose any tier in the collection to see its name or how to unlock it.
 
 ## Project map
 
@@ -68,3 +73,9 @@ Screenshots are written to ignored `artifacts/`; failure traces are in ignored `
 - The original 1024px cat PNGs are loaded directly except tiers 7 and 9. Those two files were truncated and could render black in WebGL; their recoverable pixels were re-encoded as valid transparent PNGs at the same paths. Their original bytes are preserved in `source-assets/`.
 - Audio starts after a user gesture, as required by browsers. Blocked LocalStorage does not prevent play, but prevents persistence.
 - Browser automation covers Chromium and mobile viewport/touch emulation. Physical iOS and Android devices have not been tested.
+
+## Change notes
+
+Added Daily mix, chain scoring, swaps, a danger meter, and an interactive collection that remembers discoveries. Updated Next.js and its lint configuration to the patched 16.4.6 release after the old version blocked the local test server. By Codex (GPT-6; reasoning: not exposed).
+
+Added Rush, 20 drops, and Big cats with separate best scores. By Codex (GPT-6; reasoning: not exposed).

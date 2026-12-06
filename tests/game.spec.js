@@ -219,6 +219,121 @@ test("highest-tier pairs do not merge beyond tier ten and simultaneous pairs sco
   ).toBe(2);
 });
 
+test("a real chain earns bonus points and a swap, and discoveries carry to the next round", async ({ page }) => {
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.state.swaps = 0;
+    scene.spawn(1, scene.width / 2 - 9, scene.floor - scene.radius(1));
+    scene.spawn(1, scene.width / 2 + 9, scene.floor - scene.radius(1));
+  });
+  await expect(page.getByTestId("score")).toHaveText("4");
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    const [merged] = scene.cats.values();
+    scene.spawn(2, merged.sprite.x + 12, merged.sprite.y);
+  });
+  await expect(page.getByTestId("score")).toHaveText("20");
+  await expect(page.getByRole("button", { name: /1 of 2 swaps available/ })).toBeVisible();
+  await expect(page.getByText("3 / 10 discovered")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("button", { name: "Tier 3, Biscuit" })).toBeVisible();
+  await expect(page.getByTestId("score")).toHaveText("0");
+});
+
+test("daily mix repeats its queue, keeps its own best, and lets players spend a swap once", async ({ page }) => {
+  await page.getByRole("button", { name: "Daily mix" }).click();
+  await expect(page.getByRole("button", { name: "Daily mix" })).toHaveAttribute("aria-pressed", "true");
+  const sampleQueue = () => page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    return [scene.current, scene.state.next, ...Array.from({ length: 8 }, () => scene.randomTier())];
+  });
+  const queue = await sampleQueue();
+  await page.getByRole("button", { name: "Start fresh" }).click();
+  expect(await sampleQueue()).toEqual(queue);
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.current = 1;
+    scene.state.next = 3;
+    scene.aim(scene.aimX);
+    scene.publish();
+  });
+  await page.getByRole("group", { name: /Cat drop area/ }).press("s");
+  await expect(page.getByAltText("Next cat, tier 1")).toBeVisible();
+  await expect(page.getByRole("button", { name: /0 of 2 swaps available/ })).toBeDisabled();
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.spawn(1, scene.width / 2 - 9, scene.floor - scene.radius(1));
+    scene.spawn(1, scene.width / 2 + 9, scene.floor - scene.radius(1));
+  });
+  await expect(page.getByTestId("best")).toHaveText("4");
+  await page.getByRole("button", { name: "Classic" }).click();
+  await expect(page.getByTestId("best")).toHaveText("0");
+  await page.getByRole("button", { name: "Daily mix" }).click();
+  await expect(page.getByTestId("best")).toHaveText("4");
+});
+
+test("Rush starts on the first drop, pauses with help, and ends when time runs out", async ({ page }) => {
+  await page.getByRole("button", { name: "Rush" }).click();
+  const clock = page.getByRole("timer", { name: "Time left" });
+  await expect(clock).toHaveText("1:30");
+  await page.getByRole("group", { name: /Cat drop area/ }).press("Space");
+  await expect(clock).toHaveText("1:29");
+
+  await page.getByRole("button", { name: "How to play" }).click();
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.concludeAt = scene.pausedAt + 300;
+  });
+  await page.waitForTimeout(450);
+  await expect(page.getByTestId("mode-status")).toHaveText("1:29");
+  await page.keyboard.press("Escape");
+  await expect(clock).toHaveText("0:01");
+  await expect(page.getByRole("heading", { name: "Time’s up!" })).toBeVisible();
+  await expect(page.getByTestId("mode-status")).toHaveText("0:00");
+  await page.getByRole("button", { name: "One more round" }).click();
+  await expect(clock).toHaveText("1:30");
+});
+
+test("20 drops allows the last cat to merge and rejects additional drops", async ({ page }) => {
+  await page.getByRole("button", { name: "20 drops" }).click();
+  await expect(page.getByTestId("mode-status")).toHaveText("20 drops left");
+  await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.state.drops = 19;
+    scene.spawn(scene.current, scene.aimX, scene.floor - scene.radius(scene.current));
+    scene.publish();
+  });
+  await expect(page.getByTestId("mode-status")).toHaveText("1 drop left");
+  await page.getByRole("group", { name: /Cat drop area/ }).press("Space");
+  await expect(page.getByTestId("mode-status")).toHaveText("Final drop settling…");
+  await expect(page.getByRole("button", { name: /1 of 2 swaps available/ })).toBeDisabled();
+  expect(await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    scene.lastDrop = -1000;
+    scene.drop();
+    return { drops: scene.state.drops, aimingVisible: scene.preview.visible };
+  })).toEqual({ drops: 20, aimingVisible: false });
+  await expect(page.getByTestId("score")).toHaveText("4");
+  await expect(page.getByRole("heading", { name: "All 20 drops used!" })).toBeVisible();
+});
+
+test("Big cats deals tiers 3–6 and keeps a separate best score", async ({ page }) => {
+  await page.getByRole("button", { name: "Big cats" }).click();
+  await expect(page.getByAltText(/Next cat, tier [3-6]/)).toBeVisible();
+  expect(await page.evaluate(() => {
+    const scene = document.querySelector(".phaser-host>div").__phaserGame.scene.getScene("CatMerge");
+    const largerQueue = Array.from({ length: 30 }, () => scene.randomTier());
+    scene.spawn(3, scene.width / 2 - 9, scene.floor - scene.radius(3));
+    scene.spawn(3, scene.width / 2 + 9, scene.floor - scene.radius(3));
+    return { current: scene.current, largerQueue: largerQueue.every(tier => tier >= 3 && tier <= 6) };
+  })).toEqual({ current: 3, largerQueue: true });
+  await expect(page.getByTestId("best")).toHaveText("16");
+  await page.reload();
+  await expect(page.getByTestId("best")).toHaveText("0");
+  await page.getByRole("button", { name: "Big cats" }).click();
+  await expect(page.getByTestId("best")).toHaveText("16");
+});
+
 test("help pauses physics and traps focus", async ({ page }) => {
   await page.getByRole("button", { name: "How to play" }).click();
   await expect(page.getByRole("button", { name: "Let's play" })).toBeFocused();
